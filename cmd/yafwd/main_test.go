@@ -17,12 +17,19 @@ import (
 )
 
 func TestStandaloneCLIEndToEnd(t *testing.T) {
-	for _, finding := range []bool{false, true} {
-		name := "completed"
-		if finding {
-			name = "finding"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		mode    string
+		finding bool
+	}{
+		{"normal completed", "", false},
+		{"normal finding", "", true},
+		{"quiet completed", "--quiet", false},
+		{"quiet finding", "--quiet", true},
+		{"verbose completed", "--verbose", false},
+		{"verbose finding", "--verbose", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			shell, err := exec.LookPath("sh")
 			if err != nil {
@@ -32,7 +39,7 @@ func TestStandaloneCLIEndToEnd(t *testing.T) {
 			body := "#!" + shell + "\n" +
 				"printf '%s\\n' \"$@\"\n" +
 				"printf '#2 INITED cov: 2 ft: 3 corp: 1/1b\\n#10 NEW cov: 3 ft: 4\\n' >&2\n"
-			if finding {
+			if tc.finding {
 				body += "for arg do\n case \"$arg\" in -artifact_prefix=*) prefix=${arg#-artifact_prefix=} ;; esac\ndone\n" +
 					"printf 'crashing input' > \"${prefix}crash-test\"\n" +
 					"printf 'ERROR: libFuzzer: deadly signal\\nTest unit written to %scrash-test\\n' \"$prefix\" >&2\nexit 77\n"
@@ -43,9 +50,14 @@ func TestStandaloneCLIEndToEnd(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			code := run(ctx, []string{"-e", "libfuzzer", "--runs-dir", filepath.Join(dir, "runs"), "--output", filepath.Join(dir, "new corpus"), "--artifacts", filepath.Join(dir, "artifacts"), "--", target, "-dict=literal $HOME words"}, &stdout, &stderr)
+			args := []string{"-e", "libfuzzer", "--runs-dir", filepath.Join(dir, "runs"), "--output", filepath.Join(dir, "new corpus"), "--artifacts", filepath.Join(dir, "artifacts")}
+			if tc.mode != "" {
+				args = append(args, tc.mode)
+			}
+			args = append(args, "--", target, "-dict=literal $HOME words")
+			code := run(ctx, args, &stdout, &stderr)
 			wantCode := 0
-			if finding {
+			if tc.finding {
 				wantCode = 1
 			}
 			if code != wantCode {
@@ -57,8 +69,24 @@ func TestStandaloneCLIEndToEnd(t *testing.T) {
 				t.Fatalf("missing result: %s", stderr.String())
 			}
 			data, _ := os.ReadFile(records[0])
-			if json.Valid(stdout.Bytes()) || !strings.Contains(stdout.String(), "Fuzzing session result") {
-				t.Fatalf("expected text report: %s", stdout.String())
+			if tc.mode == "--quiet" {
+				if stdout.Len() != 0 {
+					t.Fatalf("quiet stdout: %s", stdout.String())
+				}
+			} else if !strings.Contains(stdout.String(), "Fuzzing session result") || !strings.Contains(stdout.String(), "Session records: ") {
+				t.Fatalf("expected report and session path: %s", stdout.String())
+			}
+			if tc.mode == "--verbose" {
+				for _, text := range []string{"-dict=literal $HOME words\n", "#2 INITED cov: 2", "#10 NEW cov: 3"} {
+					if !strings.Contains(stderr.String(), text) {
+						t.Fatalf("missing target output %q: %s", text, stderr.String())
+					}
+				}
+				if strings.Contains(stderr.String(), "[watchdog]") {
+					t.Fatalf("journal messages leaked: %s", stderr.String())
+				}
+			} else if stderr.Len() != 0 {
+				t.Fatalf("unexpected stderr: %s", stderr.String())
 			}
 			if err := json.Unmarshal(data, &result); err != nil {
 				t.Fatalf("invalid result: %s / %v", stdout.String(), err)
@@ -70,7 +98,7 @@ func TestStandaloneCLIEndToEnd(t *testing.T) {
 			if result.Statistics.Metrics["libfuzzer.coverage"] != 3 || result.OutputDir != filepath.Join(dir, "new corpus") {
 				t.Fatalf("unexpected result: %#v", result)
 			}
-			if finding {
+			if tc.finding {
 				if _, err := os.Stat(filepath.Join(result.ArtifactsDir, "crash-test")); err != nil {
 					t.Fatal(err)
 				}
@@ -80,12 +108,21 @@ func TestStandaloneCLIEndToEnd(t *testing.T) {
 }
 
 func TestHelpAndInvalidInputExitCodes(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	if got := run(context.Background(), []string{"--help"}, &stdout, &stderr); got != 0 || !strings.Contains(stderr.String(), "Usage:") {
-		t.Fatalf("help: exit=%d, output=%s", got, stderr.String())
+	for _, args := range [][]string{{"--help"}, {"--quiet", "--help"}, {"--verbose", "--quiet", "--help"}} {
+		var stdout, stderr bytes.Buffer
+		if got := run(context.Background(), args, &stdout, &stderr); got != 0 || !strings.Contains(stdout.String(), "Usage:") || stderr.Len() != 0 {
+			t.Fatalf("help: exit=%d, stdout=%s, stderr=%s", got, stdout.String(), stderr.String())
+		}
 	}
-	if got := run(context.Background(), []string{"--engine=afl", "--", "target"}, &stdout, &stderr); got != 2 {
-		t.Fatalf("invalid input exit=%d", got)
+	for _, args := range [][]string{
+		{"--quiet", "--engine=afl", "--", "target"},
+		{"--quiet", "--unknown"},
+		{"--quiet", "--verbose", "-e", "libfuzzer", "--", "target"},
+	} {
+		var stdout, stderr bytes.Buffer
+		if got := run(context.Background(), args, &stdout, &stderr); got != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "[watchdog]") {
+			t.Fatalf("invalid input: exit=%d, stdout=%s, stderr=%s", got, stdout.String(), stderr.String())
+		}
 	}
 }
 

@@ -88,3 +88,39 @@ func TestHelpDoesNotRequireCommand(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestOutputModes(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		flags   []string
+		want    OutputMode
+		invalid bool
+	}{
+		{name: "default", want: Normal},
+		{name: "quiet", flags: []string{"--quiet"}, want: Quiet},
+		{name: "verbose", flags: []string{"--verbose"}, want: Verbose},
+		{name: "short quiet repeated", flags: []string{"-q", "--quiet"}, want: Quiet},
+		{name: "short verbose repeated", flags: []string{"-v", "--verbose"}, want: Verbose},
+		{name: "disabled flags", flags: []string{"--quiet=false", "--verbose=false"}, want: Normal},
+		{name: "quiet then verbose", flags: []string{"--quiet", "-v"}, invalid: true},
+		{name: "verbose then quiet", flags: []string{"--verbose", "-q"}, invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"-e", "libfuzzer"}, tc.flags...)
+			args = append(args, "--", "target", "--quiet", "--verbose")
+			options, err := Parse(args, io.Discard)
+			if tc.invalid {
+				if err == nil {
+					t.Fatal("expected conflicting-mode error")
+				}
+				return
+			}
+			if err != nil || options.OutputMode != tc.want {
+				t.Fatalf("mode=%v, error=%v", options.OutputMode, err)
+			}
+			if !reflect.DeepEqual(options.Command, []string{"target", "--quiet", "--verbose"}) {
+				t.Fatalf("target flags changed: %q", options.Command)
+			}
+		})
+	}
+}

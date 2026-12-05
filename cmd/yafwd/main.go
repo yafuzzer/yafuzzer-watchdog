@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -24,6 +25,11 @@ func main() { os.Exit(mainCode()) }
 func mainCode() int {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
+	// Receive SIGPIPE so a closed console is returned as a write error rather
+	// than terminating the watchdog before it can persist the session.
+	pipeSignals := make(chan os.Signal, 1)
+	signal.Notify(pipeSignals, syscall.SIGPIPE)
+	defer signal.Stop(pipeSignals)
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(signals)
@@ -38,23 +44,42 @@ func mainCode() int {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	config, err := cli.Parse(args, stderr)
+	// The flag package also prints usage on argument errors. Keep that separate
+	// from explicit help so invalid invocations do not write to stdout.
+	var help bytes.Buffer
+	options, err := cli.Parse(args, &help)
 	if errors.Is(err, flag.ErrHelp) {
+		if _, err := io.Copy(stdout, &help); err != nil {
+			diagnostic(stderr, "Write help: "+err.Error())
+			return 2
+		}
 		return 0
 	}
 	if err != nil {
 		diagnostic(stderr, err.Error())
 		return 2
 	}
-	runner := watchdog.Runner{Driver: &libfuzzer.Driver{}, Store: &storage.FileStore{}}
-	result, err := runner.Run(ctx, config)
-	if result.Files.Directory != "" {
-		diagnostic(stderr, "Session records: "+result.Files.Directory)
+	store := &consoleStore{Store: &storage.FileStore{}}
+	if options.OutputMode == cli.Verbose {
+		store.console = stderr
+	}
+	runner := watchdog.Runner{Driver: &libfuzzer.Driver{}, Store: store}
+	result, err := runner.Run(ctx, options.RunConfig)
+	if result.Files.Directory != "" && options.OutputMode != cli.Quiet {
 		if reportErr := report(stdout, result); reportErr != nil {
-			diagnostic(stderr, "Write report: "+reportErr.Error())
-			return 2
+			err = errors.Join(err, fmt.Errorf("write report: %w", reportErr))
+		} else {
+			path := "Session records: " + result.Files.Directory + "\n"
+			n, pathErr := io.WriteString(stdout, path)
+			if pathErr == nil && n != len(path) {
+				pathErr = io.ErrShortWrite
+			}
+			if pathErr != nil {
+				err = errors.Join(err, fmt.Errorf("write session path: %w", pathErr))
+			}
 		}
 	}
+	err = errors.Join(err, store.consoleError())
 	if err != nil {
 		diagnostic(stderr, err.Error())
 		return 2

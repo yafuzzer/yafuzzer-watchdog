@@ -79,6 +79,34 @@ Release notes are available in [CHANGELOG.md](CHANGELOG.md).
 | `--no-progress-timeout` | `0` | Maximum active time without new coverage across attempts |
 | `--shutdown-timeout` | `5s` | Time allowed for a process to finish after a stop request |
 | `--restart` | `never` | Restart policy: `never` or `on-crash` |
+| `-q`, `--quiet` | off | Print only watchdog errors to stderr |
+| `-v`, `--verbose` | off | Also stream the fuzzer's stdout and stderr to stderr |
+
+### Console output
+
+| Mode | stdout | stderr |
+| -------- | -------- | -------- |
+| Default | Final report and session directory, after completion | Watchdog errors |
+| `--quiet` | Nothing | Watchdog errors only |
+| `--verbose` | Same as default | Live fuzzer output and watchdog errors |
+
+`--quiet` and `--verbose` cannot both be enabled. Repeating the same flag is
+allowed. Options after `--` are passed to the fuzzer. Explicit `--help` prints
+usage to stdout and exits successfully, including with `--quiet`.
+
+Target crashes and sanitizer diagnostics are shown live only in verbose mode;
+they remain in `run.log` in every mode. Internal watchdog journal messages are
+saved only in `run.log`. Output modes do not change session records or exit codes.
+If writing to the console fails, watchdog continues saving the session and exits
+with code `2`; the saved result still describes the fuzzing session itself.
+
+```sh
+# Save the report separately from the live fuzzer output and watchdog errors.
+yafwd --verbose -e libfuzzer -- ./my_fuzzer >report.txt 2>console.log
+
+# Keep only watchdog errors in the console; all session files are still saved.
+yafwd --quiet -e libfuzzer -- ./my_fuzzer
+```
 
 ### Duration values
 
@@ -141,7 +169,7 @@ Each erroneous attempt is counted once, even when it produces several diagnostic
 
 Detailed diagnostics remain in `run.log`, structured observations remain in `metrics.jsonl`, and reproducer files remain in `--artifacts`. Output is written during the run. Logs and metrics are synced and closed before `result.json` is published through an atomic rename. If storage fails, watchdog stops the session and attempts to save the error. A persistent filesystem failure or abrupt termination can prevent a final result from being written.
 
-On completion, stdout contains a formatted text report, for example:
+On completion, stdout contains a formatted text report unless `--quiet` is enabled, for example:
 
 ```text
 Fuzzing session result
@@ -156,9 +184,13 @@ Target errors:      3
 ...
 Journal:            /work/yafwd-runs/<session>/run.log
 Result:             /work/yafwd-runs/<session>/result.json
+Session records: /work/yafwd-runs/<session>
 ```
 
-The session directory and command-line errors are printed to stderr with the `[watchdog]` prefix. The target's output is kept in the journal.
+The session directory is printed after the report on stdout. Command-line and
+watchdog errors are printed to stderr with the `[watchdog]` prefix in every mode.
+The target's output is always kept in the journal and is also copied to stderr
+when `--verbose` is enabled.
 
 | Exit code | Meaning |
 | ----------- | --------- |
