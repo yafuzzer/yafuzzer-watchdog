@@ -1,5 +1,5 @@
 pkgname=yafuzzer-watchdog
-pkgver=0.1
+pkgver=0.1.r0.g6f68c51
 pkgrel=1
 pkgdesc='Run and monitor local fuzzing sessions with the Yafuzzer watchdog'
 arch=('x86_64' 'aarch64')
@@ -7,8 +7,14 @@ url='https://github.com/yafuzzer/yafuzzer-watchdog'
 license=('MIT')
 makedepends=('go>=1.22' 'git')
 options=('!debug' '!lto')
-source=("$pkgname::git+$url.git#tag=v$pkgver")
+source=("$pkgname::git+$url.git#branch=main")
 sha256sums=('SKIP')
+
+pkgver() {
+  cd "$srcdir/$pkgname"
+  git describe --tags --long --match 'v[0-9]*' |
+    sed 's/^v//;s/-/.r/;s/-/./'
+}
 
 prepare() {
   # Keep Go's writable caches inside makepkg's build directory.
