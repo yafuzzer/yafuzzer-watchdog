@@ -12,10 +12,29 @@ import (
 	"github.com/yafuzzer/yafuzzer-watchdog/internal/watchdog"
 )
 
-func Parse(args []string, output io.Writer) (watchdog.RunConfig, error) {
-	c := watchdog.DefaultConfig()
+// OutputMode controls only the CLI, not the persisted fuzzing configuration.
+type OutputMode uint8
+
+const (
+	Normal OutputMode = iota
+	Quiet
+	Verbose
+)
+
+type Options struct {
+	watchdog.RunConfig
+	OutputMode OutputMode
+}
+
+func Parse(args []string, output io.Writer) (Options, error) {
+	c := Options{RunConfig: watchdog.DefaultConfig()}
 	flags := flag.NewFlagSet("yafwd", flag.ContinueOnError)
 	flags.SetOutput(output)
+	var quiet, verbose bool
+	flags.BoolVar(&quiet, "quiet", false, "print only watchdog errors to stderr")
+	flags.BoolVar(&quiet, "q", false, "alias for --quiet")
+	flags.BoolVar(&verbose, "verbose", false, "also stream fuzzer output to stderr")
+	flags.BoolVar(&verbose, "v", false, "alias for --verbose")
 	flags.StringVar(&c.Engine, "engine", c.Engine, "required fuzzing engine (libfuzzer)")
 	flags.StringVar(&c.Engine, "e", c.Engine, "alias for --engine")
 	flags.StringVar(&c.InputDir, "input", "", "optional seed corpus directory")
@@ -51,6 +70,14 @@ func Parse(args []string, output io.Writer) (watchdog.RunConfig, error) {
 	if err := flags.Parse(watchdogArgs); err != nil {
 		return c, err
 	}
+	if quiet && verbose {
+		return c, fmt.Errorf("--quiet and --verbose cannot be used together")
+	}
+	if quiet {
+		c.OutputMode = Quiet
+	} else if verbose {
+		c.OutputMode = Verbose
+	}
 	if flags.NArg() > 0 {
 		return c, fmt.Errorf("unexpected argument %q: put the fuzzing command after --", flags.Arg(0))
 	}
@@ -64,7 +91,9 @@ func Parse(args []string, output io.Writer) (watchdog.RunConfig, error) {
 	if c.Engine != "libfuzzer" {
 		return c, fmt.Errorf("unsupported engine %q: only libfuzzer is available", c.Engine)
 	}
-	return c.Resolve()
+	resolved, err := c.RunConfig.Resolve()
+	c.RunConfig = resolved
+	return c, err
 }
 
 var bareSeconds = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$`)
