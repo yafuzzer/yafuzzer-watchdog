@@ -31,6 +31,27 @@ go build -o bin/yafwd ./cmd/yafwd
 
 The target must already be compiled with libFuzzer. The watchdog does not build targets.
 
+## Install on Arch Linux
+
+Install the build tools, then build and install release 0.1 from this repository:
+
+```sh
+sudo pacman -S --needed base-devel git
+git clone https://github.com/yafuzzer/yafuzzer-watchdog.git
+cd yafuzzer-watchdog
+git checkout v0.1
+makepkg -si
+yafwd --help
+```
+
+Run `makepkg` as a regular user; it requests privileges to install dependencies
+and the package. The PKGBUILD fetches the `v0.1` Git tag, builds `yafwd` with
+Go 1.22 or later, and runs the test suite before packaging. The package supports
+`x86_64` and `aarch64` and installs the executable at `/usr/bin/yafwd`.
+Go and Git are build dependencies; the installed executable needs neither.
+
+Release notes are available in [CHANGELOG.md](CHANGELOG.md).
+
 ## Usage
 
 ```sh

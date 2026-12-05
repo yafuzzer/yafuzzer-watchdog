@@ -36,6 +36,13 @@ go.work.sum
 /findings/
 /artifacts/
 
+# Arch Linux package builds
+/src/
+/pkg/
+/yafuzzer-watchdog/
+/*.pkg.tar.*
+/*.src.tar.*
+
 # Editor/IDE
 # .idea/
 # .vscode/
