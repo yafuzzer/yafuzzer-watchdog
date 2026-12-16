@@ -23,7 +23,8 @@ build() {
 
 check() {
   cd "$startdir"
-  CGO_ENABLED=0 go test -mod=readonly ./...
+  # makepkg may create an inaccessible pkg/ directory under the checkout.
+  CGO_ENABLED=0 go test -mod=readonly ./cmd/... ./internal/...
 }
 
 package() {
