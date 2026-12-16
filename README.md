@@ -33,27 +33,22 @@ The target must already be compiled with libFuzzer. The watchdog does not build 
 
 ## Install on Arch Linux
 
-Install the build tools, then build and install the latest code from `main`:
+Install the published x86_64 package from [GitHub Releases](https://github.com/yafuzzer/yafuzzer-watchdog/releases), or build from a Git checkout:
 
 ```sh
 sudo pacman -S --needed base-devel git
 git clone https://github.com/yafuzzer/yafuzzer-watchdog.git
 cd yafuzzer-watchdog
+git checkout v0.1.1
 makepkg -si
 yafwd --help
 ```
 
-Run `makepkg` as a regular user; it requests privileges to install dependencies
-and the package. The PKGBUILD fetches the current remote `main` branch, builds `yafwd` with
-Go 1.22 or later, and runs the test suite before packaging. The package supports
-`x86_64` and `aarch64` and installs the executable at `/usr/bin/yafwd`.
-Go and Git are build dependencies; the installed executable needs neither.
-
-The package version includes the latest release tag, the number of commits since
-that tag, and the Git commit hash, for example `0.1.r3.g1234567`. Each build fetches
-`main` again, so new commits produce a new package version. To rebuild and install
-even when a package for the same revision already exists, use `makepkg -fsi`.
-Changes in other branches become available only after they are merged into `main`.
+Run `makepkg` as a regular user. It builds and tests the source files next to
+`PKGBUILD`; it does not fetch another revision. Local builds support
+`x86_64` and `aarch64` and install the executable at `/usr/bin/yafwd`.
+Use a Git checkout, not a release source archive: `PKGBUILD` lives only in
+the repository and is not included in the published files or source archives.
 
 Release notes are available in [CHANGELOG.md](CHANGELOG.md).
 

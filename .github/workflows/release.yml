@@ -1,0 +1,91 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths: [CHANGELOG.md]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Validate release version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          version="$(sed -nE 's/^pkgver=([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' PKGBUILD)"
+          [[ -n "$version" ]]
+          [[ "$(sed -n 's/^## //p' CHANGELOG.md | head -n 1)" == "$version" ]]
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo 'publish=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and verify Arch package
+        if: steps.version.outputs.publish == 'true'
+        shell: bash
+        run: |
+          mkdir -p dist
+          docker run --rm \
+            -v "$PWD:/source:ro" -v "$PWD/dist:/dist" archlinux:base-devel \
+            bash -euc '
+              pacman -Syu --noconfirm --needed go
+              useradd --create-home builder
+              install -d -o builder -g builder /build /build/dist
+              tar --exclude=.git --exclude=dist -C /source -cf - . | tar -C /build -xf -
+              chown -R builder:builder /build
+              cd /build
+              runuser -u builder -- env PKGDEST=/build/dist makepkg --noconfirm
+              shopt -s nullglob
+              packages=(/build/dist/*.pkg.tar.zst)
+              [[ "${#packages[@]}" == 1 ]]
+              bsdtar -tf "${packages[0]}" > /tmp/contents
+              grep -Fxq usr/bin/yafwd /tmp/contents
+              if grep -Eq "(^|/)PKGBUILD$" /tmp/contents; then exit 1; fi
+              install -m 644 "${packages[0]}" /dist/
+            '
+          cd dist
+          sha256sum -- *.pkg.tar.zst > SHA256SUMS
+          sha256sum --check SHA256SUMS
+
+      - name: Publish GitHub release
+        if: steps.version.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        shell: bash
+        run: |
+          # Verify the generated source archive as well as the uploaded package.
+          git archive --format=tar HEAD | tar -tf - > "$RUNNER_TEMP/archive-contents"
+          if grep -Eq '(^|/)PKGBUILD$' "$RUNNER_TEMP/archive-contents"; then exit 1; fi
+          version="${TAG#v}"
+          awk -v heading="## $version" '
+            $0 == heading { notes=1; next }
+            notes && /^## / { exit }
+            notes { print }
+          ' CHANGELOG.md > "$RUNNER_TEMP/release-notes"
+          [[ -s "$RUNNER_TEMP/release-notes" ]]
+          existing="$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}")"
+          if [[ -n "$existing" ]]; then
+            tag_commit="$(printf '%s\n' "$existing" | tail -n 1 | cut -f 1)"
+            [[ "$tag_commit" == "$GITHUB_SHA" ]]
+          fi
+          gh release create "$TAG" dist/*.pkg.tar.zst dist/SHA256SUMS \
+            --target "$GITHUB_SHA" --title "$version" --notes-file "$RUNNER_TEMP/release-notes"

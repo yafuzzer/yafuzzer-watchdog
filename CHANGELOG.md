@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.1
+
+- Separate live console verbosity from the final report with
+  `--report=text|json|none`, including clean JSON on stdout for CI.
+- Keep session finalization independent of slow or closed live console output.
+- Build the Arch package from the checked-out sources. Release assets contain
+  the prebuilt x86_64 package and SHA-256 checksums, not the PKGBUILD recipe.
+
 ## 0.1
 
 First release of the Yafuzzer watchdog for Linux.

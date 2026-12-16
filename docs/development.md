@@ -73,3 +73,14 @@ The race check requires a C compiler. Runtime tests use the test executable as a
 - aggregate statistics, attempt-tagged observations, textual reports and exit codes.
 
 Policy tests use explicit timestamps for deterministic accounting. Subprocess tests exercise real pipe and signal behavior. For a manual libFuzzer check, compile a target with Clang's `-fsanitize=fuzzer`, then exercise finite runs, a reproducible crash, restart-to-limit behavior and `SIGINT`/`SIGTERM` delivery. Keep generated fixtures outside the repository.
+
+## Releasing
+
+Set `pkgver` in the repository's `PKGBUILD` and add a matching top section in
+`CHANGELOG.md` before merging `develop` into `main`. The Release workflow builds
+and tests the Arch x86_64 package from that exact main commit, then publishes
+the version tag, package and `SHA256SUMS`. It can also be run manually on
+`main` to retry an unpublished version. Already-published versions are skipped.
+
+`.gitattributes` keeps `PKGBUILD` out of the generated source archives without
+removing it from Git checkouts.
