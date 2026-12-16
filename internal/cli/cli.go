@@ -21,9 +21,19 @@ const (
 	Verbose
 )
 
+type ReportFormat string
+
+const (
+	ReportText ReportFormat = "text"
+	ReportJSON ReportFormat = "json"
+	ReportNone ReportFormat = "none"
+)
+
 type Options struct {
 	watchdog.RunConfig
-	OutputMode OutputMode
+	OutputMode     OutputMode
+	ReportFormat   ReportFormat
+	ReportExplicit bool
 }
 
 func Parse(args []string, output io.Writer) (Options, error) {
@@ -31,10 +41,19 @@ func Parse(args []string, output io.Writer) (Options, error) {
 	flags := flag.NewFlagSet("yafwd", flag.ContinueOnError)
 	flags.SetOutput(output)
 	var quiet, verbose bool
-	flags.BoolVar(&quiet, "quiet", false, "print only watchdog errors to stderr")
+	flags.BoolVar(&quiet, "quiet", false, "suppress the default report; keep watchdog errors on stderr")
 	flags.BoolVar(&quiet, "q", false, "alias for --quiet")
 	flags.BoolVar(&verbose, "verbose", false, "also stream fuzzer output to stderr")
 	flags.BoolVar(&verbose, "v", false, "alias for --verbose")
+	flags.Func("report", "final stdout format: text, json, or none", func(value string) error {
+		switch format := ReportFormat(value); format {
+		case ReportText, ReportJSON, ReportNone:
+			c.ReportFormat, c.ReportExplicit = format, true
+			return nil
+		default:
+			return fmt.Errorf("unknown report format %q (want text, json, or none)", value)
+		}
+	})
 	flags.StringVar(&c.Engine, "engine", c.Engine, "required fuzzing engine (libfuzzer)")
 	flags.StringVar(&c.Engine, "e", c.Engine, "alias for --engine")
 	flags.StringVar(&c.InputDir, "input", "", "optional seed corpus directory")
@@ -77,6 +96,12 @@ func Parse(args []string, output io.Writer) (Options, error) {
 		c.OutputMode = Quiet
 	} else if verbose {
 		c.OutputMode = Verbose
+	}
+	if !c.ReportExplicit {
+		c.ReportFormat = ReportText
+		if quiet {
+			c.ReportFormat = ReportNone
+		}
 	}
 	if flags.NArg() > 0 {
 		return c, fmt.Errorf("unexpected argument %q: put the fuzzing command after --", flags.Arg(0))

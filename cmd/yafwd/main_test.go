@@ -20,14 +20,20 @@ func TestStandaloneCLIEndToEnd(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		mode    string
+		format  string
 		finding bool
 	}{
-		{"normal completed", "", false},
-		{"normal finding", "", true},
-		{"quiet completed", "--quiet", false},
-		{"quiet finding", "--quiet", true},
-		{"verbose completed", "--verbose", false},
-		{"verbose finding", "--verbose", true},
+		{"normal completed", "", "", false},
+		{"normal finding", "", "", true},
+		{"quiet completed", "--quiet", "", false},
+		{"quiet finding", "--quiet", "", true},
+		{"verbose completed", "--verbose", "", false},
+		{"verbose finding", "--verbose", "", true},
+		{"ci completed", "--quiet", "json", false},
+		{"ci finding", "--quiet", "json", true},
+		{"verbose with json", "--verbose", "json", false},
+		{"quiet explicit text", "--quiet", "text", false},
+		{"normal without report", "", "none", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -54,8 +60,17 @@ func TestStandaloneCLIEndToEnd(t *testing.T) {
 			if tc.mode != "" {
 				args = append(args, tc.mode)
 			}
+			if tc.format != "" {
+				args = append(args, "--report="+tc.format)
+			}
 			args = append(args, "--", target, "-dict=literal $HOME words")
-			code := run(ctx, args, &stdout, &stderr)
+			cmd := cliCommand(ctx, args)
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			err = cmd.Run()
+			if cmd.ProcessState == nil || ctx.Err() != nil {
+				t.Fatalf("CLI failed to run: %v (context: %v)", err, ctx.Err())
+			}
+			code := cmd.ProcessState.ExitCode()
 			wantCode := 0
 			if tc.finding {
 				wantCode = 1
@@ -69,7 +84,11 @@ func TestStandaloneCLIEndToEnd(t *testing.T) {
 				t.Fatalf("missing result: %s", stderr.String())
 			}
 			data, _ := os.ReadFile(records[0])
-			if tc.mode == "--quiet" {
+			if tc.format == "json" {
+				if !json.Valid(stdout.Bytes()) || !bytes.Equal(stdout.Bytes(), data) {
+					t.Fatalf("stdout must match saved JSON: %s", stdout.String())
+				}
+			} else if tc.format == "none" || (tc.mode == "--quiet" && tc.format == "") {
 				if stdout.Len() != 0 {
 					t.Fatalf("quiet stdout: %s", stdout.String())
 				}
@@ -117,6 +136,8 @@ func TestHelpAndInvalidInputExitCodes(t *testing.T) {
 	for _, args := range [][]string{
 		{"--quiet", "--engine=afl", "--", "target"},
 		{"--quiet", "--unknown"},
+		{"--report=bad", "-e", "libfuzzer", "--", "target"},
+		{"--report=", "-e", "libfuzzer", "--", "target"},
 		{"--quiet", "--verbose", "-e", "libfuzzer", "--", "target"},
 	} {
 		var stdout, stderr bytes.Buffer
