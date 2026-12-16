@@ -3,7 +3,7 @@ name: Release
 on:
   push:
     branches: [main]
-    paths: [CHANGELOG.md]
+    paths: [CHANGELOG.md, PKGBUILD, .github/workflows/release.yml]
   workflow_dispatch:
 
 permissions:
