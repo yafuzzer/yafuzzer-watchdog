@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -21,7 +22,7 @@ import (
 
 func TestConsoleCopiesTargetBytesButNotJournalMessages(t *testing.T) {
 	var output bytes.Buffer
-	s := &consoleStore{Store: &storage.FileStore{}, console: &output}
+	s := &consoleStore{Store: &storage.FileStore{}, mirror: newConsoleMirror(&output)}
 	c := watchdog.DefaultConfig()
 	c.RunsDir = t.TempDir()
 	paths, err := s.Begin(c, watchdog.LaunchSpec{}, time.Now())
@@ -36,9 +37,6 @@ func TestConsoleCopiesTargetBytesButNotJournalMessages(t *testing.T) {
 	}
 	if err := s.WriteOutput(watchdog.Stderr, []byte("stderr\n")); err != nil {
 		t.Fatal(err)
-	}
-	if output.String() != "partial\x00stderr\n" {
-		t.Fatalf("console=%q", output.String())
 	}
 	var wg sync.WaitGroup
 	for _, stream := range []watchdog.Stream{watchdog.Stdout, watchdog.Stderr} {
@@ -56,6 +54,9 @@ func TestConsoleCopiesTargetBytesButNotJournalMessages(t *testing.T) {
 	wg.Wait()
 	if err := s.Finish(watchdog.RunResult{}); err != nil {
 		t.Fatal(err)
+	}
+	if ok, warning := s.mirror.finish(); !ok || warning != "" {
+		t.Fatalf("mirror: ok=%v warning=%q", ok, warning)
 	}
 	if output.String() != "partial\x00stderr\n"+strings.Repeat("chunk\n", 200) {
 		t.Fatalf("corrupt console: %q", output.String())
@@ -126,10 +127,10 @@ func TestConsoleFailureDoesNotFailPersistedSession(t *testing.T) {
 			args := fixtureArgs(t, "--verbose", "printf 'first\\n'; printf 'last\\n' >&2")
 			stderr := &failOnceWriter{short: short}
 			var stdout bytes.Buffer
-			if code := run(context.Background(), args, &stdout, stderr); code != 2 {
+			if code := run(context.Background(), args, &stdout, stderr); code != 0 {
 				t.Fatalf("code=%d", code)
 			}
-			if !strings.Contains(stderr.String(), "write fuzzer console output") {
+			if !strings.Contains(stderr.String(), "live output stopped") {
 				t.Fatalf("missing console error: %s", stderr.String())
 			}
 			if strings.Contains(stderr.String(), "first\n") || strings.Contains(stderr.String(), "last\n") {
@@ -196,11 +197,12 @@ func TestQuietShowsWatchdogFailures(t *testing.T) {
 
 func TestConsoleStoreFailureIsNotReportedAsConsoleError(t *testing.T) {
 	var output bytes.Buffer
-	s := &consoleStore{Store: &storage.FileStore{}, console: &output}
+	s := &consoleStore{Store: &storage.FileStore{}, mirror: newConsoleMirror(&output)}
 	// An unopened store fails before any console write.
 	err := s.WriteOutput(watchdog.Stdout, []byte("target"))
-	if err == nil || output.Len() != 0 || s.consoleError() != nil {
-		t.Fatalf("error=%v console=%q consoleError=%v", err, output.String(), s.consoleError())
+	ok, warning := s.mirror.finish()
+	if err == nil || output.Len() != 0 || !ok || warning != "" {
+		t.Fatalf("error=%v console=%q ok=%v warning=%q", err, output.String(), ok, warning)
 	}
 }
 
@@ -223,16 +225,105 @@ func TestMainHandlesClosedConsole(t *testing.T) {
 	defer writer.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestMainHandlesClosedConsole$", "--"}, args...)...)
-	cmd.Env = append(os.Environ(), "YAFWD_TEST_CLOSED_CONSOLE=1")
+	cmd := cliCommand(ctx, args)
 	cmd.Stderr = writer
-	if err := cmd.Run(); err == nil {
-		t.Fatal("expected console error exit")
-	} else if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 2 {
-		t.Fatalf("exit=%v", err)
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("closed stderr changed exit: %v", err)
 	}
 	result := readFixtureResult(t, args)
 	if result.Reason != watchdog.ReasonProcessExited || result.Outcome != watchdog.OutcomeCompleted || result.Error != "" {
 		t.Fatalf("closed console changed session result: %#v", result)
+	}
+}
+
+func cliCommand(ctx context.Context, args []string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"-test.run=^TestMainHandlesClosedConsole$", "--"}, args...)...)
+	// Race-instrumented Go programs otherwise sleep for a second on successful exit.
+	cmd.Env = append(os.Environ(), "YAFWD_TEST_CLOSED_CONSOLE=1", "GORACE=atexit_sleep_ms=0")
+	return cmd
+}
+
+func TestMainDoesNotWaitForStalledConsole(t *testing.T) {
+	for _, interrupted := range []bool{false, true} {
+		t.Run(map[bool]string{false: "deadline", true: "signal"}[interrupted], func(t *testing.T) {
+			dir := t.TempDir()
+			payload := filepath.Join(dir, "payload")
+			const size = 2 * 1024 * 1024
+			if err := os.WriteFile(payload, bytes.Repeat([]byte{0}, size), 0600); err != nil {
+				t.Fatal(err)
+			}
+			ready := filepath.Join(dir, "ready")
+			args := fixtureArgs(t, "--verbose", "cat '"+payload+"'; touch '"+ready+"'; exec sleep 4")
+			timing := []string{"--shutdown-timeout=150ms"}
+			if !interrupted {
+				timing = append(timing, "--fuzzing-timeout=1s")
+			}
+			args = append(timing, args...)
+			reader, writer, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reader.Close() // Deliberately never read the console.
+			defer writer.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+			cmd := cliCommand(ctx, args)
+			cmd.Stderr = writer
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+			until := time.Now().Add(2 * time.Second)
+			for {
+				if _, err := os.Stat(ready); err == nil {
+					break
+				}
+				if time.Now().After(until) {
+					t.Fatal("fixture could not finish writing with a stalled console")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			wantExit := 0
+			wantReason := watchdog.ReasonFuzzingTimeout
+			if interrupted {
+				if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+					t.Fatal(err)
+				}
+				wantExit, wantReason = 143, watchdog.ReasonInterrupted
+			}
+			err = cmd.Wait()
+			if ctx.Err() != nil || cmd.ProcessState.ExitCode() != wantExit {
+				t.Fatalf("wait=%v exit=%d, want %d", err, cmd.ProcessState.ExitCode(), wantExit)
+			}
+			result := readFixtureResult(t, args)
+			if result.Reason != wantReason || result.Error != "" {
+				t.Fatalf("stalled stderr changed session: %#v", result)
+			}
+			data, err := os.ReadFile(result.Files.Log)
+			if err != nil || bytes.Count(data, []byte{0}) != size {
+				t.Fatalf("journal lost fixture output: got %d bytes; err=%v", bytes.Count(data, []byte{0}), err)
+			}
+		})
+	}
+}
+
+func TestReportWriteFailureDoesNotRewriteResult(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		flag := "--quiet"
+		want := 2
+		if !explicit {
+			flag, want = "--verbose", 0
+		}
+		args := fixtureArgs(t, flag, "exit 0")
+		if explicit {
+			args = append([]string{"--report=json"}, args...)
+		}
+		var stderr bytes.Buffer
+		if code := run(context.Background(), args, &failOnceWriter{}, &stderr); code != want {
+			t.Fatalf("exit=%d want %d; diagnostics=%s", code, want, stderr.String())
+		}
+		if result := readFixtureResult(t, args); result.Outcome != watchdog.OutcomeCompleted || result.Error != "" {
+			t.Fatalf("presentation changed persisted result: %#v", result)
+		}
 	}
 }

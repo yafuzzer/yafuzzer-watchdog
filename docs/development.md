@@ -39,15 +39,16 @@ Each structured observation has an attempt number. The configuration record uses
 
 The result contains aggregate statistics and metadata, without individual findings. Sum rules use the final observed value per attempt rather than summing successive samples. Max rules retain high-water values, and last rules preserve the latest available sample. Missing metrics are not zero-filled. The text report is rendered independently of JSON persistence.
 
-Console output is a CLI concern. Parsed options contain a `RunConfig` and a
-separate output mode; only `RunConfig` reaches the runtime and persisted config.
-The default mode writes the final report and session path to stdout; quiet
-suppresses both. Verbose wraps the file store with a CLI adapter that serializes
-and copies target `WriteOutput` bytes to stderr after persistence. It does not
-copy watchdog journal messages. A failed console disables further copying but
-does not fail the store or stop fuzzing; the CLI returns code 2 after finalization.
-SIGPIPE is handled so a closed stdout/stderr pipe cannot terminate the watchdog
-before it saves the session. Watchdog errors are reported to stderr in all modes.
+Console output is a CLI concern. Only `RunConfig` reaches the runtime and persisted
+configuration. The live mirror receives owned copies in a fixed-size queue after
+the journal write. On overflow, the mirror stops accepting chunks, keeping the
+displayed output a prefix without interrupting parsing or storage. The worker
+uses one writer, and completion has a bounded wait even if stderr blocks.
+SIGPIPE is handled so a closed console does not terminate the watchdog.
+
+Text and JSON are independent of verbosity. JSON copies the finalized record
+from disk, so it includes any storage error recorded during finalization. A
+failed explicit report changes the CLI exit code, not the persisted outcome.
 
 A future controller adapter can transmit saved records independently of fuzzing. Its protocol and delivery guarantees are deferred until that integration is implemented.
 

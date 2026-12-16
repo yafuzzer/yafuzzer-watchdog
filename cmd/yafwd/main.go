@@ -49,7 +49,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var help bytes.Buffer
 	options, err := cli.Parse(args, &help)
 	if errors.Is(err, flag.ErrHelp) {
-		if _, err := io.Copy(stdout, &help); err != nil {
+		if err := writeBounded(stdout, help.Bytes()); err != nil {
 			diagnostic(stderr, "Write help: "+err.Error())
 			return 2
 		}
@@ -61,30 +61,57 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	store := &consoleStore{Store: &storage.FileStore{}}
 	if options.OutputMode == cli.Verbose {
-		store.console = stderr
+		store.mirror = newConsoleMirror(stderr)
 	}
 	runner := watchdog.Runner{Driver: &libfuzzer.Driver{}, Store: store}
 	result, err := runner.Run(ctx, options.RunConfig)
-	if result.Files.Directory != "" && options.OutputMode != cli.Quiet {
-		if reportErr := report(stdout, result); reportErr != nil {
-			err = errors.Join(err, fmt.Errorf("write report: %w", reportErr))
-		} else {
-			path := "Session records: " + result.Files.Directory + "\n"
-			n, pathErr := io.WriteString(stdout, path)
-			if pathErr == nil && n != len(path) {
-				pathErr = io.ErrShortWrite
-			}
-			if pathErr != nil {
-				err = errors.Join(err, fmt.Errorf("write session path: %w", pathErr))
+	stderrReady, warning := true, ""
+	if store.mirror != nil {
+		stderrReady, warning = store.mirror.finish()
+	}
+	if result.Files.Directory != "" && options.ReportFormat != cli.ReportNone {
+		if reportErr := writeReport(stdout, options.ReportFormat, result); reportErr != nil {
+			if options.ReportExplicit {
+				err = errors.Join(err, fmt.Errorf("write requested %s report: %w", options.ReportFormat, reportErr))
+			} else {
+				if warning != "" {
+					warning += "\n"
+				}
+				warning += fmt.Sprintf("could not write summary: %v; records: %s", reportErr, result.Files.Directory)
 			}
 		}
 	}
-	err = errors.Join(err, store.consoleError())
 	if err != nil {
-		diagnostic(stderr, err.Error())
+		if warning != "" {
+			warning += "\n"
+		}
+		warning += err.Error()
+	}
+	if stderrReady && warning != "" {
+		diagnostic(stderr, warning)
+	}
+	if err != nil {
 		return 2
 	}
 	return exitCode(result)
+}
+
+func writeReport(stdout io.Writer, format cli.ReportFormat, result watchdog.RunResult) error {
+	if format == cli.ReportJSON {
+		// The persisted record is authoritative, including storage errors noted
+		// while finalizing. Never emit a substitute record if it is missing.
+		data, err := os.ReadFile(result.Files.Result)
+		if err != nil {
+			return err
+		}
+		return writeBounded(stdout, data)
+	}
+	var text bytes.Buffer
+	if err := report(&text, result); err != nil {
+		return err
+	}
+	fmt.Fprintln(&text, "Session records:", result.Files.Directory)
+	return writeBounded(stdout, text.Bytes())
 }
 
 func exitCode(result watchdog.RunResult) int {
@@ -104,7 +131,9 @@ func exitCode(result watchdog.RunResult) int {
 }
 
 func diagnostic(w io.Writer, message string) {
+	var text bytes.Buffer
 	for _, line := range strings.Split(strings.TrimSuffix(message, "\n"), "\n") {
-		fmt.Fprintln(w, "[watchdog]", line)
+		fmt.Fprintln(&text, "[watchdog]", line)
 	}
+	_ = writeBounded(w, text.Bytes())
 }
