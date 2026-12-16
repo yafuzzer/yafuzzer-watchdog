@@ -33,22 +33,22 @@ The target must already be compiled with libFuzzer. The watchdog does not build 
 
 ## Install on Arch Linux
 
-Install the build tools, then build and install release 0.1 from this repository:
+Install the published x86_64 package from [GitHub Releases](https://github.com/yafuzzer/yafuzzer-watchdog/releases), or build from a Git checkout:
 
 ```sh
 sudo pacman -S --needed base-devel git
 git clone https://github.com/yafuzzer/yafuzzer-watchdog.git
 cd yafuzzer-watchdog
-git checkout v0.1
+git checkout v0.1.1
 makepkg -si
 yafwd --help
 ```
 
-Run `makepkg` as a regular user; it requests privileges to install dependencies
-and the package. The PKGBUILD fetches the `v0.1` Git tag, builds `yafwd` with
-Go 1.22 or later, and runs the test suite before packaging. The package supports
-`x86_64` and `aarch64` and installs the executable at `/usr/bin/yafwd`.
-Go and Git are build dependencies; the installed executable needs neither.
+Run `makepkg` as a regular user. It builds and tests the source files next to
+`PKGBUILD`; it does not fetch another revision. Local builds support
+`x86_64` and `aarch64` and install the executable at `/usr/bin/yafwd`.
+Use a Git checkout, not a release source archive: `PKGBUILD` lives only in
+the repository and is not included in the published files or source archives.
 
 Release notes are available in [CHANGELOG.md](CHANGELOG.md).
 
@@ -79,6 +79,39 @@ Release notes are available in [CHANGELOG.md](CHANGELOG.md).
 | `--no-progress-timeout` | `0` | Maximum active time without new coverage across attempts |
 | `--shutdown-timeout` | `5s` | Time allowed for a process to finish after a stop request |
 | `--restart` | `never` | Restart policy: `never` or `on-crash` |
+| `-q`, `--quiet` | off | Suppress the default text summary |
+| `-v`, `--verbose` | off | Mirror live fuzzer output to stderr without blocking the run |
+| `--report` | `text`, or `none` with quiet | Final stdout format: `text`, `json`, or `none` |
+
+### Console output
+
+| Invocation | stdout | stderr |
+| -------- | -------- | -------- |
+| Default | Final text summary and session directory | Watchdog errors |
+| `--verbose` | Final text summary and session directory | Best-effort live fuzzer output and watchdog errors |
+| `--quiet` | Nothing | Watchdog errors |
+| `--quiet --report=json` | Exactly one JSON object, matching the saved `result.json` | Watchdog errors |
+
+An explicit `--report` overrides the default format independently of verbosity.
+`--quiet` and `--verbose` cannot both be enabled. Options after `--` are passed
+to the fuzzer. Explicit `--help` prints usage to stdout, including with `--quiet`;
+invalid arguments leave stdout empty.
+
+Target output is always saved in `run.log`. If stderr is slow, closed, or stops
+being read, the live mirror can be truncated or abandoned without changing the
+session outcome, records or exit code. The CLI allows up to 200 ms to flush the
+mirror after the session is saved. The default text summary is best effort. If an
+explicitly requested report cannot be written, the CLI returns `2` without
+changing the saved session outcome. JSON mode emits nothing if there is no
+saved result, for example when argument validation fails before starting a session.
+
+```sh
+# Interactive: live diagnostics and a short summary.
+yafwd --verbose -e libfuzzer -- ./my_fuzzer
+
+# CI: capture stdout separately, check the exit code, and archive ci-runs/.
+yafwd --quiet --report=json --runs-dir ci-runs -e libfuzzer -- ./my_fuzzer >ci-result.json
+```
 
 ### Duration values
 
@@ -141,7 +174,7 @@ Each erroneous attempt is counted once, even when it produces several diagnostic
 
 Detailed diagnostics remain in `run.log`, structured observations remain in `metrics.jsonl`, and reproducer files remain in `--artifacts`. Output is written during the run. Logs and metrics are synced and closed before `result.json` is published through an atomic rename. If storage fails, watchdog stops the session and attempts to save the error. A persistent filesystem failure or abrupt termination can prevent a final result from being written.
 
-On completion, stdout contains a formatted text report, for example:
+In text mode the final stdout report looks like this:
 
 ```text
 Fuzzing session result
@@ -156,15 +189,18 @@ Target errors:      3
 ...
 Journal:            /work/yafwd-runs/<session>/run.log
 Result:             /work/yafwd-runs/<session>/result.json
+Session records: /work/yafwd-runs/<session>
 ```
 
-The session directory and command-line errors are printed to stderr with the `[watchdog]` prefix. The target's output is kept in the journal.
+The session directory is printed after the report on stdout. Command-line and
+watchdog errors are printed to stderr with the `[watchdog]` prefix in every mode.
+The target's output is kept in the journal; the stderr mirror in `--verbose` mode is best effort.
 
 | Exit code | Meaning |
 | ----------- | --------- |
 | `0` | Successful completion, or either fuzzing limit was reached |
 | `1` | The session ended on a target error or an unclassified unsuccessful process exit |
-| `2` | Invalid configuration or a watchdog error |
+| `2` | Invalid configuration, a watchdog error, or failure to deliver an explicit report |
 | `130` | Interrupted by `SIGINT` |
 | `143` | Interrupted by `SIGTERM` |
 

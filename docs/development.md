@@ -39,6 +39,17 @@ Each structured observation has an attempt number. The configuration record uses
 
 The result contains aggregate statistics and metadata, without individual findings. Sum rules use the final observed value per attempt rather than summing successive samples. Max rules retain high-water values, and last rules preserve the latest available sample. Missing metrics are not zero-filled. The text report is rendered independently of JSON persistence.
 
+Console output is a CLI concern. Only `RunConfig` reaches the runtime and persisted
+configuration. The live mirror receives owned copies in a fixed-size queue after
+the journal write. On overflow, the mirror stops accepting chunks, keeping the
+displayed output a prefix without interrupting parsing or storage. The worker
+uses one writer, and completion has a bounded wait even if stderr blocks.
+SIGPIPE is handled so a closed console does not terminate the watchdog.
+
+Text and JSON are independent of verbosity. JSON copies the finalized record
+from disk, so it includes any storage error recorded during finalization. A
+failed explicit report changes the CLI exit code, not the persisted outcome.
+
 A future controller adapter can transmit saved records independently of fuzzing. Its protocol and delivery guarantees are deferred until that integration is implemented.
 
 ## Development
@@ -62,3 +73,14 @@ The race check requires a C compiler. Runtime tests use the test executable as a
 - aggregate statistics, attempt-tagged observations, textual reports and exit codes.
 
 Policy tests use explicit timestamps for deterministic accounting. Subprocess tests exercise real pipe and signal behavior. For a manual libFuzzer check, compile a target with Clang's `-fsanitize=fuzzer`, then exercise finite runs, a reproducible crash, restart-to-limit behavior and `SIGINT`/`SIGTERM` delivery. Keep generated fixtures outside the repository.
+
+## Releasing
+
+Set `pkgver` in the repository's `PKGBUILD` and add a matching top section in
+`CHANGELOG.md` before merging `develop` into `main`. The Release workflow builds
+and tests the Arch x86_64 package from that exact main commit, then publishes
+the version tag, package and `SHA256SUMS`. It can also be run manually on
+`main` to retry an unpublished version. Already-published versions are skipped.
+
+`.gitattributes` keeps `PKGBUILD` out of the generated source archives without
+removing it from Git checkouts.
