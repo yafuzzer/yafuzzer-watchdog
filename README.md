@@ -207,3 +207,15 @@ The target's output is kept in the journal; the stderr mirror in `--verbose` mod
 Errors in previous attempts do not change exit code `0` when the session subsequently completes successfully or reaches a fuzzing limit. Discovering new coverage does not affect the exit code.
 
 Developer documentation is available in [docs/development.md](docs/development.md).
+
+## Linux release packages
+
+Run `makepkg --clean` in a Git checkout to build the Arch package.
+On Ubuntu 24.04 with Go, GCC, dpkg-dev and rpm installed, run
+`bash packaging/linux.sh` to build DEB and RPM packages for the host.
+All three formats use the local PKGBUILD installation layout.
+
+Publishing a GitHub release with a tag matching pkgver (optional v prefix)
+attaches unsigned DEB and RPM packages and per-architecture SHA-256 files
+for x86_64 and arm64. Pull requests and manual package workflow runs
+build test artifacts without publishing them.
